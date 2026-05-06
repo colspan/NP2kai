@@ -57,8 +57,15 @@ enum tagNEventId
 	NEVENT_WABSNDOFF	= 33,
 #endif
 	NEVENT_HRTIMER		= 34,
+#if defined(SUPPORT_SCSNCB)
+	NEVENT_SCSNCB		= 35,
+#endif
 	/* ---- */
+#if defined(SUPPORT_SCSNCB)
+	NEVENT_MAXEVENTS	= 36
+#else
 	NEVENT_MAXEVENTS	= 35
+#endif
 };
 typedef enum tagNEventId NEVENTID;
 

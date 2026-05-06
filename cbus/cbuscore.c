@@ -26,6 +26,9 @@
 #ifdef SUPPORT_GPIB
 #include	<cbus/gpibio.h>
 #endif
+#ifdef SUPPORT_SCSNCB
+#include	<cbus/scsncb.h>
+#endif
 
 static const FNIORESET resetfn[] = {
 #if defined(SUPPORT_IDEIO)
@@ -64,6 +67,9 @@ static const FNIORESET resetfn[] = {
 #endif
 #if defined(SUPPORT_BMS)
 			bmsio_reset,
+#endif
+#if defined(SUPPORT_SCSNCB)
+			scsncb_reset,
 #endif
 	};
 
@@ -104,6 +110,9 @@ static const FNIOBIND bindfn[] = {
 #endif
 #if defined(SUPPORT_BMS)
 			bmsio_bind,
+#endif
+#if defined(SUPPORT_SCSNCB)
+			scsncb_bind,
 #endif
 	};
 

@@ -269,6 +269,10 @@ struct tagNP2Config
 	UINT8	gpibaddr; // GPIB Address
 	UINT8	gpibexio; // GPIB custom I/O port base
 #endif
+#if defined(SUPPORT_SCSNCB)
+	UINT8	usescnn; // スキャナデバイス使用
+	UINT8	scnirq; // IRQ番号 (0=IRQ3,1=IRQ5,2=IRQ6,3=IRQ12)
+#endif
 #if defined(SUPPORT_PCI)
 	UINT8	usepci; // PCI Bus使用
 	UINT8	pci_bios32; // BIOS32使用
