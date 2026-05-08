@@ -21,8 +21,6 @@
 // ---- constants ----
 
 #define	SCSNCB_DEVICE_ID	0x199			// CTI POP series
-#define	SCSNCB_TERM_LO		0x62			// scasb terminator
-#define	SCSNCB_TERM_HI		0x63
 
 #define	SCSNCB_MAXWIDTH		1600
 #define	SCSNCB_MAXHEIGHT	2400

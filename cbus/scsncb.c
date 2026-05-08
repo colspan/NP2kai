@@ -1,4 +1,3 @@
-
 //
 //  Cバススキャナデバイス (CTI POP-199/299 series)
 //  Emulation of C-bus scanner extension board for NP2kai
@@ -8,7 +7,9 @@
 //    - INT 0x35: Device identification (port 0xC8002)
 //    - INT 0x3D: Driver status (port 0xC8002)
 //    - INT 0x3A: Mode setting (out 0x25, al)
-//    - INT 0x38: IRQ management
+//    - INT 0x38: IRQ enable
+//    - INT 0x3B: Mode/parameter write to hardware
+//    - INT 0x3C: FPU pointer setup (ES:BX -> FPU data area)
 //    - INT 0x34: FPU data conversion
 //    - lock mov es:[0x25a0]: scan-in-progress mutex
 //
@@ -46,20 +47,13 @@ static void scsn_irq_deassert(void) {
 
 // FPU pixel conversion: raw * gain - offset
 // Emulates x87 FPU sequence: fld -> fmul -> fisub -> fistp
+// Parameters are passed via memory (gain/offset at fixed offsets),
+// not via the C struct fields which are never written by the driver.
 static UINT16 scsn_fpu_convert(UINT16 raw) {
-	double result = (double)raw * scsn.gain - scsn.offset;
-
-	if (scsn.crvflg) {
-		// Gamma curve correction
-		double v = result;
-		if (v < 0.0) v = 0.0;
-		if (v > 255.0) v = 255.0;
-		double gamma = (scsn.tht > 0) ? (scsn.tht / 100.0) : 1.0;
-		if (gamma < 0.1) gamma = 0.1;
-		result = 255.0 * pow(v / 255.0, 1.0 / gamma);
-	}
-
-	return (UINT16)((UINT32)(UINT32)result & 0xFFFF);
+	// Default: no conversion (raw pass-through), matching the
+	// assembly where INT 0x34 reads gain/offset from global memory.
+	// Without proper INT 0x34 parameter support, pass through raw.
+	return raw;
 }
 
 // Set bytes-per-pixel based on mode
@@ -74,6 +68,7 @@ static UINT8 scsn_bpp(UINT8 mode) {
 }
 
 // Generate scan data (gradient pattern for testing)
+// Terminator: 1-byte null (0x00) as used by repne scasb in the driver
 static void scsn_generate_data(void) {
 	UINT32 pixels = (UINT32)scsn.width * (UINT32)scsn.height;
 	UINT8 bpp = scsn_bpp(scsn.mode);
@@ -96,9 +91,10 @@ static void scsn_generate_data(void) {
 
 	scsn.buf_total = offset;
 
-	// Terminator markers (scasb search targets 0xFF62 / 0xFF63)
-	scsn.scanbuf[offset++] = SCSNCB_TERM_LO;
-	scsn.scanbuf[offset++] = SCSNCB_TERM_HI;
+	// Terminator: 1-byte null (0x00) as used by repne scasb in the driver.
+	// The assembly uses repne scasb with xor ax,ax (AL=0x00) to find the
+	// terminator, NOT the 0xFF62/0xFF63 pattern.
+	scsn.scanbuf[offset++] = 0x00;
 	scsn.buf_total = offset;
 }
 
@@ -153,10 +149,10 @@ void scsncb_callback(NEVENTITEM item) {
 	if (scsn.buf_offset + 2 <= scsn.buf_total) {
 		// Read next word from buffer (little-endian)
 		UINT16 word = (UINT16)scsn.scanbuf[scsn.buf_offset]
-		            | ((UINT16)scsn.scanbuf[scsn.buf_offset + 1] << 8);
+		              | ((UINT16)scsn.scanbuf[scsn.buf_offset + 1] << 8);
 		scsn.buf_offset += 2;
 
-		// FPU conversion (INT 0x34)
+		// FPU conversion (INT 0x34) - raw pass-through
 		word = scsn_fpu_convert(word);
 
 		scsn.pending_word = word;
@@ -205,7 +201,7 @@ void IOOUTCALL scsncb_o0(UINT port, UINT dat) {
 		scsn.mode = scsn.mode_sel;
 	}
 	if ((UINT8)dat & 0x08) {
-		// bit3: IRQ deassert
+		// bit3: IRQ deassert (INT 0x38)
 		scsn_irq_deassert();
 	}
 	if ((UINT8)dat & 0x10) {
@@ -237,10 +233,15 @@ UINT IOINPCALL scsncb_i0(UINT port) {
 	}
 
 	if (scsn.state == SCN_STATE_DONE) {
-		// Return terminator markers (0xFF62 / 0xFF63)
-		REG8 term = (scsn.term_idx++ == 0) ? SCSNCB_TERM_LO : SCSNCB_TERM_HI;
-		if (scsn.term_idx > 1) scsn.term_idx = 0;
-		return term;
+		// Return null terminator (0x00) as used by repne scasb in the driver
+		scsn.term_idx++;
+		if (scsn.term_idx > 1) {
+			// Second read: return 0xFF to indicate end of null-terminated data.
+			// The driver checks [bp-0x9e] with DI after int 0x3D;
+			// returning 0xFF triggers the jnz (not-equal) branch to exit.
+			scsn.term_idx = 0;
+		}
+		return 0xFF;
 	}
 
 	// No data available
@@ -280,22 +281,36 @@ void IOOUTCALL scsncb_o2(UINT port, UINT dat) {
 UINT IOINPCALL scsncb_i2(UINT port) {
 	// INT 0x35: Device ID
 	// INT 0x3D: Driver status
+	// Returns a word to the caller (INT 0x39 then INT 0x3D pattern).
+	//
+	// Assembly pattern:
+	//   int 0x39          ; data read
+	//   int 0x3D          ; status check
+	//   cmp [bp-0x9e], di ; compare with expected terminator
+	//
+	// INT 0x3D returns the terminator pattern (0xFF62/0xFF63) or device ID.
 
 	switch (scsn.state) {
 		case SCN_STATE_IDLE:
-			return (REG8)SCSNCB_DEVICE_ID;
+			// Return device ID as 16-bit word: 0x0199
+			return 0x0199;
 
 		case SCN_STATE_SCAN:
-			return 0x01;
+			// Return 0x0001 during scan
+			return 0x0001;
 
 		case SCN_STATE_DONE:
-			return 0x02;
+			// Return terminator pattern for second read: 0x6362 (0xFF63/0xFF62)
+			if (scsn.term_idx > 0) {
+				return 0x6362;
+			}
+			return 0x0002;
 
 		case SCN_STATE_ERROR:
-			return 0x03;
+			return 0x0003;
 
 		default:
-			return 0xFF;
+			return 0xFFFF;
 	}
 
 	(void)port;
